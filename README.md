@@ -15,7 +15,7 @@ flowchart LR
     Op --> DB[(PostgreSQL)]
 ```
 
-- **Writes** arrive as sealed calls. The service adds the stored records that a call needs, forwards it to the [enclave service](https://github.com/hylswind/tender-enclave), and stores the signed records that come back before it answers.
+- **Writes** arrive as sealed calls. The service adds the stored records that a call needs, forwards it to the [enclave service](https://github.com/hylswind/tender-enclave), and stores the signed records that come back before it answers. A seller also logs in to submit a tender.
 - **Reads** come straight from the database. Sellers log in with a signature, and a buyer reads the tenders on a request with that request's read token.
 - **Search** runs on the public title, description and tags of a request.
 
@@ -49,7 +49,7 @@ docker run --env-file operator.env -p 8080:8080 \
 In that file, set `LISTEN_ADDR=:8080` and `ENCLAVE_KEYS_FILE=/keys.json`.
 
 > [!IMPORTANT]
-> The service speaks plain HTTP. Outside a local machine, put a reverse proxy with HTTPS in front of it. The [seller login](docs/API.md#seller-login) needs large headers and an unchanged path and query.
+> The service speaks plain HTTP. Outside a local machine, put a reverse proxy with HTTPS in front of it. The [seller login](docs/API.md#seller-login) needs large headers and an unchanged path, query and body.
 
 ## Configuration
 
