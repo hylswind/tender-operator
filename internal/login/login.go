@@ -1,5 +1,5 @@
-// Package login checks the two ways a desktop app proves that it may read: the
-// seller login headers and the read token of a request.
+// Package login checks the two ways a desktop app proves who it is or what
+// it may read: the seller login headers and the read token of a request.
 package login
 
 import (
@@ -23,10 +23,17 @@ const signatureContext = "tender/v1/login"
 
 const readTokenSize = 32
 
+// Message is what a seller signs for one HTTP request: the method, the target and
+// the base64url SHA-256 hash of the body, separated by spaces. The body is empty
+// for a GET.
+func Message(method, target string, body []byte) []byte {
+	return []byte(method + " " + target + " " + protocol.Bytes(protocol.Hash(body)).String())
+}
+
 // VerifySeller checks the two seller login header values and returns the seller
 // certificate. target is the path and query exactly as on the HTTP request line,
 // which is http.Request.RequestURI.
-func VerifySeller(enclave *mldsa.PublicKey, certificate, signature, method, target string) (*protocol.Certificate, error) {
+func VerifySeller(enclave *mldsa.PublicKey, certificate, signature, method, target string, body []byte) (*protocol.Certificate, error) {
 	raw, err := protocol.DecodeBytes(certificate)
 	if err != nil {
 		return nil, err
@@ -46,7 +53,7 @@ func VerifySeller(enclave *mldsa.PublicKey, certificate, signature, method, targ
 	if err != nil {
 		return nil, err
 	}
-	err = mldsa.Verify(key, []byte(method+" "+target), sig, &mldsa.Options{Context: signatureContext})
+	err = mldsa.Verify(key, Message(method, target, body), sig, &mldsa.Options{Context: signatureContext})
 	if err != nil {
 		return nil, err
 	}

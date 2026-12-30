@@ -104,16 +104,25 @@ func toAPIError(err error) *apiError {
 
 type sellerHandler func(r *http.Request, seller *protocol.Certificate) (any, error)
 
-// seller admits only calls with a valid seller login.
+// seller admits only GET calls with a valid seller login.
 func (s *Server) seller(h sellerHandler) handler {
 	return func(_ http.ResponseWriter, r *http.Request) (any, error) {
-		cert, err := login.VerifySeller(s.EnclaveKey, r.Header.Get(login.HeaderCertificate),
-			r.Header.Get(login.HeaderSignature), r.Method, r.RequestURI)
+		cert, err := s.verifySeller(r, nil)
 		if err != nil {
-			return nil, errUnauthorized
+			return nil, err
 		}
 		return h(r, cert)
 	}
+}
+
+// verifySeller checks the seller login of a call with the given body.
+func (s *Server) verifySeller(r *http.Request, body []byte) (*protocol.Certificate, error) {
+	cert, err := login.VerifySeller(s.EnclaveKey, r.Header.Get(login.HeaderCertificate),
+		r.Header.Get(login.HeaderSignature), r.Method, r.RequestURI, body)
+	if err != nil {
+		return nil, errUnauthorized
+	}
+	return cert, nil
 }
 
 // expiredAfter returns the expires_at up to which requests are past their
