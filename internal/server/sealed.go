@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/hylswind/tender-enclave/pkg/protocol"
@@ -18,27 +19,27 @@ const maxSealedBody = 1 << 20
 
 const sha256Size = 32
 
-// sealedCall is the body of POST /v1/sealed. Everything but Sealed is the outer
-// header.
+// sealedCall is the body of POST /v1/sealed. Everything but Sealed is an outer
+// field.
 type sealedCall struct {
 	Op            string         `json:"op"`
 	RequestID     *string        `json:"request_id"`
-	SellerEmail   *string        `json:"seller_email"`
 	TenderIDs     []string       `json:"tender_ids"`
 	ReadTokenHash protocol.Bytes `json:"read_token_hash"`
 	Sealed        protocol.Bytes `json:"sealed"`
 }
 
 // outer checks that the call has exactly the outer fields of its operation and
-// returns those that go to the enclave service.
+// returns those that go to the enclave service. The seller email of a tender is
+// not among them, because it comes from the seller login.
 func (c *sealedCall) outer() (protocol.Outer, error) {
 	none := protocol.Outer{}
 	if len(c.Sealed) == 0 {
 		return none, errors.New("missing sealed")
 	}
 	submit, award := c.Op == protocol.OpSubmitTender, c.Op == protocol.OpAward
-	if (c.RequestID != nil) != (submit || award) || (c.SellerEmail != nil) != submit ||
-		(c.TenderIDs != nil) != award || (c.ReadTokenHash != nil) != (c.Op == protocol.OpCreateRequest) {
+	if (c.RequestID != nil) != (submit || award) || (c.TenderIDs != nil) != award ||
+		(c.ReadTokenHash != nil) != (c.Op == protocol.OpCreateRequest) {
 		return none, errors.New("wrong outer fields")
 	}
 	switch c.Op {
@@ -50,8 +51,7 @@ func (c *sealedCall) outer() (protocol.Outer, error) {
 		}
 		return none, nil
 	case protocol.OpSubmitTender:
-		return protocol.Outer{RequestID: *c.RequestID, SellerEmail: *c.SellerEmail},
-			errors.Join(protocol.ValidateID(*c.RequestID), protocol.ValidateEmail(*c.SellerEmail))
+		return protocol.Outer{RequestID: *c.RequestID}, protocol.ValidateID(*c.RequestID)
 	case protocol.OpAward:
 		p := protocol.AwardParams{RequestID: *c.RequestID, TenderIDs: c.TenderIDs}
 		return protocol.Outer{RequestID: p.RequestID, TenderIDs: p.TenderIDs}, p.Validate()
@@ -62,8 +62,12 @@ func (c *sealedCall) outer() (protocol.Outer, error) {
 // sealed forwards a sealed call to the enclave service with the records it needs,
 // and stores the records that come back before it answers.
 func (s *Server) sealed(w http.ResponseWriter, r *http.Request) (any, error) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxSealedBody))
+	if err != nil {
+		return nil, errBadRequest
+	}
 	var call sealedCall
-	if err := json.UnmarshalRead(http.MaxBytesReader(w, r.Body, maxSealedBody), &call, json.RejectUnknownMembers(true)); err != nil {
+	if err := json.Unmarshal(body, &call, json.RejectUnknownMembers(true)); err != nil {
 		return nil, errBadRequest
 	}
 	outer, err := call.outer()
@@ -75,6 +79,13 @@ func (s *Server) sealed(w http.ResponseWriter, r *http.Request) (any, error) {
 	records := []protocol.Record{}
 	switch call.Op {
 	case protocol.OpSubmitTender:
+		// Checked before the lookup, so that a seller can only make the service look
+		// for their own tender.
+		seller, loginErr := s.verifySeller(r, body)
+		if loginErr != nil {
+			return nil, loginErr
+		}
+		outer.SellerEmail = seller.Email
 		records, err = s.Store.ForTender(ctx, outer.RequestID, outer.SellerEmail, s.expiredAfter())
 	case protocol.OpAward:
 		records, err = s.Store.ForAward(ctx, outer.RequestID, outer.TenderIDs, s.expiredAfter())

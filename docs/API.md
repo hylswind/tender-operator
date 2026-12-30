@@ -10,7 +10,7 @@ All bodies are JSON.
 
 | Endpoint | Access | Success body |
 | --- | --- | --- |
-| `POST /v1/sealed` | The enclave service authenticates the call | `{ "sealed_response" }` |
+| `POST /v1/sealed` | [Seller login](#seller-login) for `submit_tender`. The enclave service authenticates every call | `{ "sealed_response" }` |
 | `GET /v1/requests` | [Seller login](#seller-login) | `{ "requests": [record], "next_cursor": string or null }` |
 | `GET /v1/requests/{request_id}` | [Seller login](#seller-login) | `{ "request": record }` |
 | `GET /v1/my/tenders` | [Seller login](#seller-login) | `{ "tenders": [ { "tender": record, "request": record, "award": record or null } ] }` |
@@ -35,8 +35,10 @@ The body of `POST /v1/sealed` holds `op`, `sealed` and exactly the outer fields 
 | --- | --- |
 | `register` | none |
 | `create_request` | `read_token_hash` |
-| `submit_tender` | `request_id`, `seller_email` |
+| `submit_tender` | `request_id` |
 | `award` | `request_id`, `tender_ids` |
+
+`submit_tender` also needs the [seller login](#seller-login) headers. The service takes the seller's email from the certificate and passes it to the enclave service as the outer field `seller_email`. The other operations have no login: a new user has no certificate yet, and a buyer's certificate would tell the operator who the buyer is.
 
 The status is 200 whenever the enclave service returns a sealed response, including a sealed error. The records that a successful call creates are stored before the answer is sent. If they break a uniqueness rule, nothing is stored and the answer is `conflict`.
 
@@ -54,21 +56,28 @@ A page holds up to 20 requests, which the operator can change. `next_cursor` is 
 
 ## Seller login
 
+Every call that a seller makes with a certificate has the same two headers:
+
 | Header | Value |
 | --- | --- |
 | `Tender-Certificate` | base64url of the seller certificate, 8946 characters |
 | `Tender-Signature` | base64url of the login signature, 4412 characters |
 
-The seller signs the ASCII string `<method> <target>` with the user signing key, using ML-DSA-65 and the context string `tender/v1/login`. The target is the path and query exactly as on the HTTP request line, for example:
+The seller signs the ASCII string `<method> <target> <body hash>` with the user signing key, using ML-DSA-65 and the context string `tender/v1/login`.
+
+- The target is the path and query exactly as on the HTTP request line.
+- The body hash is the base64url SHA-256 hash of the exact body bytes, 43 characters. A `GET` has no body, so it uses the hash of the empty string.
+
+For example:
 
 ```text
-GET /v1/requests?q=a&tags=Legal
+GET /v1/requests?q=a&tags=Legal 47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU
 ```
 
 The signature has no time limit.
 
 > [!NOTE]
-> A reverse proxy in front of the service must accept a single header of 9 KB and about 14 KB in total, and must not rewrite the path or query.
+> A reverse proxy in front of the service must accept a single header of 9 KB and about 14 KB in total, and must not rewrite the path, query or body.
 
 ## Read token
 
@@ -83,7 +92,7 @@ A plain error has the body `{ "error": "<code>" }`.
 
 | Status | Code | When |
 | --- | --- | --- |
-| 400 | `bad_request` | Malformed body or query |
+| 400 | `bad_request` | Malformed body or query, checked before the login of a sealed call |
 | 400 | `bad_sealed_call` | The enclave service could not open the sealed call |
 | 401 | `unauthorized` | Seller login failed |
 | 404 | `not_found` | Unknown path or request, request past its retention end, or missing or wrong read token |

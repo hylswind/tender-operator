@@ -186,10 +186,15 @@ func (u *user) seal(op string, out outer, params any) ([]byte, *protocol.ClientC
 
 func (e *env) post(body []byte, status int, code string) protocol.Bytes {
 	e.t.Helper()
+	return e.postWith(nil, body, status, code)
+}
+
+func (e *env) postWith(header map[string]string, body []byte, status int, code string) protocol.Bytes {
+	e.t.Helper()
 	var out struct {
 		SealedResponse protocol.Bytes `json:"sealed_response"`
 	}
-	s, b := e.send("POST", "/v1/sealed", nil, body)
+	s, b := e.send("POST", "/v1/sealed", header, body)
 	e.expect(s, b, status, code, &out)
 	return out.SealedResponse
 }
@@ -199,7 +204,7 @@ func (e *env) post(body []byte, status int, code string) protocol.Bytes {
 func (u *user) call(op string, out outer, params any, sealedCode string, result any) {
 	u.e.t.Helper()
 	body, call := u.seal(op, out, params)
-	r, err := call.OpenResponse(u.e.post(body, 200, ""))
+	r, err := call.OpenResponse(u.e.postWith(u.sealedHeaders(op, body), body, 200, ""))
 	check(u.e.t, err)
 	equal(u.e.t, r.Error, sealedCode)
 	if sealedCode == "" {
@@ -243,7 +248,7 @@ func (u *user) create(title, description string, lifetime time.Duration, tags ..
 }
 
 func (u *user) tenderParams(requestID string) (outer, protocol.SubmitTenderParams) {
-	return outer{"request_id": requestID, "seller_email": u.email},
+	return outer{"request_id": requestID},
 		protocol.SubmitTenderParams{RequestID: requestID, Price: "98765.4321", Currency: "TWD", Message: "secret-message"}
 }
 
@@ -270,15 +275,24 @@ func (u *user) award(requestID string, tenderIDs ...string) {
 	equal(u.e.t, len(res.Awards), len(tenderIDs))
 }
 
-func (u *user) loginHeaders(method, target string) map[string]string {
-	sig, err := u.sign.Sign(nil, []byte(method+" "+target), &mldsa.Options{Context: "tender/v1/login"})
+// sealedHeaders returns the headers of POST /v1/sealed. Only submit_tender has a
+// login.
+func (u *user) sealedHeaders(op string, body []byte) map[string]string {
+	if op != "submit_tender" {
+		return nil
+	}
+	return u.loginHeaders("POST", "/v1/sealed", body)
+}
+
+func (u *user) loginHeaders(method, target string, body []byte) map[string]string {
+	sig, err := u.sign.Sign(nil, login.Message(method, target, body), &mldsa.Options{Context: "tender/v1/login"})
 	check(u.e.t, err)
 	return map[string]string{login.HeaderCertificate: u.cert.String(), login.HeaderSignature: protocol.Bytes(sig).String()}
 }
 
 func (u *user) get(target string, status int, code string, out any) {
 	u.e.t.Helper()
-	s, b := u.e.send("GET", target, u.loginHeaders("GET", target), nil)
+	s, b := u.e.send("GET", target, u.loginHeaders("GET", target, nil), nil)
 	u.e.expect(s, b, status, code, out)
 }
 
@@ -463,7 +477,7 @@ func TestConflicts(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, b := range bodies {
 		wg.Go(func() {
-			if s, _ := e.send("POST", "/v1/sealed", nil, b); s != 200 && s != 409 {
+			if s, _ := e.send("POST", "/v1/sealed", s1.sealedHeaders("submit_tender", b), b); s != 200 && s != 409 {
 				t.Errorf("status %d", s)
 			}
 		})
@@ -543,7 +557,7 @@ func TestRetention(t *testing.T) {
 	equal(t, len(mine.Tenders), 0)
 	e.read(r.id, r.token, 404, "not_found")
 	body, _ := late.seal("submit_tender", out, params)
-	e.post(body, 404, "not_found")
+	e.postWith(late.sealedHeaders("submit_tender", body), body, 404, "not_found")
 	awardOut, awardParams := awardArgs(r.id, tender)
 	body, _ = buyer.seal("award", awardOut, awardParams)
 	e.post(body, 404, "not_found")
@@ -604,13 +618,13 @@ func TestSellerLogin(t *testing.T) {
 	seller := e.register(protocol.RoleSeller, "s@example.com")
 	other := e.register(protocol.RoleSeller, "o@example.com")
 	const target = "/v1/requests?q=a"
-	good := seller.loginHeaders("GET", target)
+	good := seller.loginHeaders("GET", target, nil)
 	s, b := e.send("GET", target, good, nil)
 	e.expect(s, b, 200, "", &page{})
 
-	mixed := seller.loginHeaders("GET", target)
+	mixed := seller.loginHeaders("GET", target, nil)
 	mixed[login.HeaderCertificate] = other.cert.String()
-	forged := seller.loginHeaders("GET", target)
+	forged := seller.loginHeaders("GET", target, nil)
 	cert := slices.Clone(seller.cert)
 	cert[10] ^= 1 // email
 	forged[login.HeaderCertificate] = cert.String()
@@ -621,10 +635,10 @@ func TestSellerLogin(t *testing.T) {
 		"none":              {target, nil},
 		"other query":       {"/v1/requests?q=b", good},
 		"other path":        {"/v1/my/tenders", good},
-		"other method":      {target, seller.loginHeaders("POST", target)},
+		"other method":      {target, seller.loginHeaders("POST", target, nil)},
 		"other certificate": {target, mixed},
 		"forged email":      {target, forged},
-		"buyer":             {target, buyer.loginHeaders("GET", target)},
+		"buyer":             {target, buyer.loginHeaders("GET", target, nil)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, b := e.send("GET", c.target, c.header, nil)
@@ -637,6 +651,57 @@ func TestSellerLogin(t *testing.T) {
 		equal(t, s, 401)
 		seller.get(path, 404, "not_found", nil)
 	}
+}
+
+func TestSubmitTenderLogin(t *testing.T) {
+	e := newEnv(t)
+	buyer := e.register(protocol.RoleBuyer, "b@example.com")
+	seller := e.register(protocol.RoleSeller, "s@example.com")
+	other := e.register(protocol.RoleSeller, "o@example.com")
+	r1, r2 := buyer.create("one", "text", time.Hour, "Legal"), buyer.create("two", "text", time.Hour, "Legal")
+	seller.submit(r1.id)
+
+	const target = "/v1/sealed"
+	out, params := other.tenderParams(r1.id)
+	body, call := other.seal("submit_tender", out, params)
+	mixed := other.loginHeaders("POST", target, body)
+	mixed[login.HeaderCertificate] = seller.cert.String()
+	calls := len(e.enclave.calls)
+	for name, header := range map[string]map[string]string{
+		"none":              nil,
+		"other body":        other.loginHeaders("POST", target, append(slices.Clone(body), ' ')),
+		"no body":           other.loginHeaders("POST", target, nil),
+		"other method":      other.loginHeaders("GET", target, body),
+		"other target":      other.loginHeaders("POST", target+"?", body),
+		"other certificate": mixed,
+		"buyer":             buyer.loginHeaders("POST", target, body),
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, b := e.send("POST", target, header, body)
+			equal(t, s, 401)
+			equal(t, string(b), `{"error":"unauthorized"}`)
+		})
+	}
+	equal(t, len(e.enclave.calls), calls)
+
+	// The lookup and the outer header use the email of the login. The answer to a
+	// call that another seller sealed is the same whether or not they have a tender.
+	for _, r := range []request{r1, r2} {
+		out, params := seller.tenderParams(r.id)
+		body, call := seller.seal("submit_tender", out, params)
+		res, err := call.OpenResponse(e.postWith(other.loginHeaders("POST", target, body), body, 200, ""))
+		check(t, err)
+		equal(t, res.Error, protocol.ErrOuterMismatch)
+		last := e.enclave.calls[len(e.enclave.calls)-1]
+		equal(t, last.Outer.SellerEmail, other.email)
+		equal(t, len(last.Records), 1)
+	}
+	equal(t, e.count("tenders"), 1)
+
+	res, err := call.OpenResponse(e.postWith(other.loginHeaders("POST", target, body), body, 200, ""))
+	check(t, err)
+	equal(t, res.OK, true)
+	equal(t, e.count("tenders"), 2)
 }
 
 func TestReadToken(t *testing.T) {
@@ -662,9 +727,8 @@ func TestMalformedCalls(t *testing.T) {
 		"extra outer field":     {"op": "register", "sealed": sealed, "request_id": id},
 		"no hash":               {"op": "create_request", "sealed": sealed},
 		"short hash":            {"op": "create_request", "sealed": sealed, "read_token_hash": "AAAA"},
-		"hash on submit_tender": {"op": "submit_tender", "sealed": sealed, "request_id": id, "seller_email": "s@example.com", "read_token_hash": hash},
-		"no email":              {"op": "submit_tender", "sealed": sealed, "request_id": id},
-		"bad email":             {"op": "submit_tender", "sealed": sealed, "request_id": id, "seller_email": "x"},
+		"hash on submit_tender": {"op": "submit_tender", "sealed": sealed, "request_id": id, "read_token_hash": hash},
+		"email in the body":     {"op": "submit_tender", "sealed": sealed, "request_id": id, "seller_email": "s@example.com"},
 		"bad request id":        {"op": "award", "sealed": sealed, "request_id": "x", "tender_ids": ids},
 		"no tender ids":         {"op": "award", "sealed": sealed, "request_id": id, "tender_ids": []string{}},
 		"repeated tender id":    {"op": "award", "sealed": sealed, "request_id": id, "tender_ids": []string{id, id}},
