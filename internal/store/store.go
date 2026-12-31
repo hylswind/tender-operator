@@ -32,7 +32,8 @@ var (
 
 type Store struct{ pool *pgxpool.Pool }
 
-// Open connects to the database and creates the tables that are missing.
+// Open connects to the database, creates the tables that are missing and
+// upgrades those of an earlier version.
 func Open(ctx context.Context, url string) (*Store, error) {
 	pool, err := pgxpool.New(ctx, url)
 	if err != nil {
@@ -63,11 +64,13 @@ func (s *Store) SaveRequest(ctx context.Context, r *protocol.Record, p *protocol
 	return conflict(err)
 }
 
+func keyHash(kemPublicKey protocol.Bytes) []byte { return protocol.Hash(kemPublicKey) }
+
 // SaveTender stores a new tender.
 func (s *Store) SaveTender(ctx context.Context, r *protocol.Record, p *protocol.TenderPublic) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO tenders (tender_id, request_id, seller_email, created_at,
-		public_bytes, enclave_sig, sealed_for_buyer, sealed_for_seller) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-		p.TenderID, p.RequestID, p.SellerEmail, p.CreatedAt,
+	_, err := s.pool.Exec(ctx, `INSERT INTO tenders (tender_id, request_id, seller_email, seller_key_hash, created_at,
+		public_bytes, enclave_sig, sealed_for_buyer, sealed_for_seller) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		p.TenderID, p.RequestID, p.SellerEmail, keyHash(p.SellerKEMPublicKey), p.CreatedAt,
 		[]byte(r.PublicBytes), []byte(r.EnclaveSig), []byte(r.SealedForBuyer), []byte(r.SealedForSeller))
 	return conflict(err)
 }
@@ -118,8 +121,9 @@ func notFound(err error) error {
 
 // ForTender returns the records that a submit_tender call needs: the request,
 // then the tender this seller already has on it, if any.
-func (s *Store) ForTender(ctx context.Context, requestID, sellerEmail string, expiredAfter int64) ([]protocol.Record, error) {
-	return s.forCall(ctx, requestID, expiredAfter, "request_id = $1 AND seller_email = $2", requestID, sellerEmail)
+func (s *Store) ForTender(ctx context.Context, requestID string, seller *protocol.Certificate, expiredAfter int64) ([]protocol.Record, error) {
+	return s.forCall(ctx, requestID, expiredAfter, "request_id = $1 AND seller_email = $2 AND seller_key_hash = $3",
+		requestID, seller.Email, keyHash(seller.KEMPublicKey))
 }
 
 // ForAward returns the records that an award call needs: the request, then the
@@ -225,13 +229,14 @@ type SellerTender struct {
 	Award   *protocol.Record `json:"award"`
 }
 
-// SellerTenders returns all tenders of one seller, newest first.
-func (s *Store) SellerTenders(ctx context.Context, sellerEmail string, expiredAfter int64) ([]SellerTender, error) {
+// SellerTenders returns all tenders of one seller, newest first. Tenders that
+// the same email submitted with other keys belong to another seller.
+func (s *Store) SellerTenders(ctx context.Context, seller *protocol.Certificate, expiredAfter int64) ([]SellerTender, error) {
 	rows, err := s.pool.Query(ctx, `SELECT t.public_bytes, t.enclave_sig, t.sealed_for_seller,
 		r.public_bytes, r.enclave_sig, a.public_bytes, a.enclave_sig, a.sealed_contact
 		FROM tenders t JOIN requests r USING (request_id) LEFT JOIN awards a USING (tender_id)
-		WHERE t.seller_email = $1 AND r.expires_at > $2
-		ORDER BY t.created_at DESC, t.tender_id DESC`, sellerEmail, expiredAfter)
+		WHERE t.seller_email = $1 AND t.seller_key_hash = $2 AND r.expires_at > $3
+		ORDER BY t.created_at DESC, t.tender_id DESC`, seller.Email, keyHash(seller.KEMPublicKey), expiredAfter)
 	if err != nil {
 		return nil, err
 	}
