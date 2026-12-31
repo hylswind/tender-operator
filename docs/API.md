@@ -23,7 +23,7 @@ Every record has `public_bytes` and `enclave_sig`. These are the only sealed par
 | `GET /v1/my/tenders` | `sealed_for_seller` of a tender, `sealed_contact` of an award |
 | `GET /v1/requests/{request_id}/tenders` | `sealed_for_buyer` of a tender |
 
-`GET /v1/my/tenders` lists the newest tender first. The buyer endpoint lists tenders and awards oldest first. Neither is paged.
+`GET /v1/my/tenders` lists the tenders submitted with the email and the KEM key of the certificate, newest first. The buyer endpoint lists tenders and awards oldest first. Neither is paged.
 
 A request is served until its retention end, 7 days after `expires_at`. After that every endpoint treats it as if it did not exist.
 
@@ -38,7 +38,7 @@ The body of `POST /v1/sealed` holds `op`, `sealed` and exactly the outer fields 
 | `submit_tender` | `request_id` |
 | `award` | `request_id`, `tender_ids` |
 
-`submit_tender` also needs the [seller login](#seller-login) headers. The service takes the seller's email from the certificate and passes it to the enclave service as the outer field `seller_email`. The other operations have no login: a new user has no certificate yet, and a buyer's certificate would tell the operator who the buyer is.
+`submit_tender` also needs the [seller login](#seller-login) headers. The service takes the seller's email from the certificate and passes it to the enclave service as the outer field `seller_email`. The seller can have one tender per request. The same email with new keys is another seller, who can submit their own. The other operations have no login: a new user has no certificate yet, and a buyer's certificate would tell the operator who the buyer is.
 
 The status is 200 whenever the enclave service returns a sealed response, including a sealed error. The records that a successful call creates are stored before the answer is sent. If they break a uniqueness rule, nothing is stored and the answer is `conflict`.
 
