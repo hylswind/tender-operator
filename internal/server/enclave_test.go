@@ -15,7 +15,7 @@ import (
 )
 
 // fakeEnclave is a stand-in for the enclave service, written from PROTOCOL.md.
-// It takes the email of a register call from the ID token field unchecked.
+// It takes the email of a register call from the authorization code field unchecked.
 type fakeEnclave struct {
 	kem        hpke.PrivateKey
 	sign       *mldsa.PrivateKey
@@ -90,7 +90,7 @@ func (e *fakeEnclave) call(session *protocol.Session, in *protocol.InvokeRequest
 			return nil, nil, err
 		}
 		b, err := protocol.IssueCertificate(e.sign, protocol.Certificate{
-			Role: *p.Role, IssuedAt: now, Email: p.IDToken, KEMPublicKey: p.KEMPublicKey, SigningPublicKey: p.SigningPublicKey,
+			Role: *p.Role, IssuedAt: now, Email: p.Code, KEMPublicKey: p.KEMPublicKey, SigningPublicKey: p.SigningPublicKey,
 		})
 		return protocol.RegisterResult{Certificate: b}, nil, err
 
