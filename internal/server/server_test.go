@@ -69,6 +69,7 @@ type env struct {
 	backend *httptest.Server
 	url     string
 	db      *pgx.Conn
+	dbURL   string
 	log     *bytes.Buffer
 	clock   atomic.Int64
 }
@@ -86,7 +87,7 @@ func newEnv(t *testing.T) *env {
 	q.Set("search_path", schema)
 	u.RawQuery = q.Encode()
 
-	e := &env{t: t, log: &bytes.Buffer{}}
+	e := &env{t: t, log: &bytes.Buffer{}, dbURL: u.String()}
 	e.clock.Store(1800000000)
 	now := func() time.Time { return time.Unix(e.clock.Load(), 0) }
 	e.db, err = pgx.Connect(ctx, u.String())
@@ -497,6 +498,87 @@ func TestConflicts(t *testing.T) {
 		e.post(body, 409, "conflict")
 	}
 	equal(t, e.count("awards"), 1)
+}
+
+// myTenders returns the IDs of the tenders that the service lists for a seller.
+func (u *user) myTenders() []string {
+	u.e.t.Helper()
+	var mine struct {
+		Tenders []store.SellerTender `json:"tenders"`
+	}
+	u.get("/v1/my/tenders", 200, "", &mine)
+	ids := []string{}
+	for _, m := range mine.Tenders {
+		p, err := protocol.VerifyTender(u.e.enclave.sign.PublicKey(), &m.Tender)
+		check(u.e.t, err)
+		ids = append(ids, p.TenderID)
+	}
+	return ids
+}
+
+// A seller who signs in again has new keys and is a new seller, while the buyer
+// sees and can choose the tenders of both.
+func TestSameEmailWithNewKeys(t *testing.T) {
+	e := newEnv(t)
+	buyer := e.register(protocol.RoleBuyer, "b@example.com")
+	before := e.register(protocol.RoleSeller, "s@example.com")
+	after := e.register(protocol.RoleSeller, "s@example.com")
+	r := buyer.create("title", "text", time.Hour, "Legal")
+	first := before.submit(r.id)
+	equal(t, after.myTenders(), []string{})
+	second := after.submit(r.id)
+	equal(t, before.myTenders(), []string{first})
+	equal(t, after.myTenders(), []string{second})
+	for _, u := range []*user{before, after} {
+		out, params := u.tenderParams(r.id)
+		u.call("submit_tender", out, params, protocol.ErrAlreadyTendered, nil)
+	}
+
+	// A login with other keys than the sealed call does not get around the rule.
+	fresh := e.register(protocol.RoleSeller, "s@example.com")
+	out, params := after.tenderParams(r.id)
+	body, _ := after.seal("submit_tender", out, params)
+	e.postWith(fresh.loginHeaders("POST", "/v1/sealed", body), body, 409, "conflict")
+
+	// Another email that registers the same KEM key is not the same seller.
+	role := protocol.RoleSeller
+	thief := &user{e: e, email: "thief@example.com", kem: before.kem, sign: newSigningKey(t)}
+	var res protocol.RegisterResult
+	thief.call("register", nil, protocol.RegisterParams{Role: &role, IDToken: thief.email,
+		KEMPublicKey: thief.kem.PublicKey().Bytes(), SigningPublicKey: thief.sign.PublicKey().Bytes()}, "", &res)
+	thief.cert = res.Certificate
+	equal(t, thief.myTenders(), []string{})
+
+	equal(t, len(e.read(r.id, r.token, 200, "").Tenders), 2)
+	buyer.award(r.id, first, second)
+	equal(t, len(e.read(r.id, r.token, 200, "").Awards), 2)
+}
+
+// A database from before sellers were told apart by their key keeps its tenders,
+// each with the keys that submitted it.
+func TestUpgrade(t *testing.T) {
+	e := newEnv(t)
+	buyer := e.register(protocol.RoleBuyer, "b@example.com")
+	s1 := e.register(protocol.RoleSeller, "s1@example.com")
+	s2 := e.register(protocol.RoleSeller, "s2@example.com")
+	r := buyer.create("title", "text", time.Hour, "Legal")
+	t1, t2 := s1.submit(r.id), s2.submit(r.id)
+	buyer.award(r.id, t2)
+
+	// Dropping the column also drops the index on it.
+	e.exec("ALTER TABLE tenders DROP COLUMN seller_key_hash, ADD UNIQUE (request_id, seller_email)")
+	db, err := store.Open(context.Background(), e.dbURL)
+	check(t, err)
+	db.Close()
+
+	equal(t, s1.myTenders(), []string{t1})
+	equal(t, s2.myTenders(), []string{t2})
+	out, params := s1.tenderParams(r.id)
+	s1.call("submit_tender", out, params, protocol.ErrAlreadyTendered, nil)
+	again := e.register(protocol.RoleSeller, "s1@example.com")
+	equal(t, again.myTenders(), []string{})
+	again.submit(r.id)
+	equal(t, len(e.read(r.id, r.token, 200, "").Tenders), 3)
 }
 
 func TestEnclaveRejections(t *testing.T) {

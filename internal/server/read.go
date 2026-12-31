@@ -75,7 +75,7 @@ func (s *Server) request(r *http.Request, _ *protocol.Certificate) (any, error) 
 }
 
 func (s *Server) sellerTenders(r *http.Request, seller *protocol.Certificate) (any, error) {
-	tenders, err := s.Store.SellerTenders(r.Context(), seller.Email, s.expiredAfter())
+	tenders, err := s.Store.SellerTenders(r.Context(), seller, s.expiredAfter())
 	if err != nil {
 		return nil, err
 	}

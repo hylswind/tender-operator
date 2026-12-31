@@ -86,7 +86,7 @@ func (s *Server) sealed(w http.ResponseWriter, r *http.Request) (any, error) {
 			return nil, loginErr
 		}
 		outer.SellerEmail = seller.Email
-		records, err = s.Store.ForTender(ctx, outer.RequestID, outer.SellerEmail, s.expiredAfter())
+		records, err = s.Store.ForTender(ctx, outer.RequestID, seller, s.expiredAfter())
 	case protocol.OpAward:
 		records, err = s.Store.ForAward(ctx, outer.RequestID, outer.TenderIDs, s.expiredAfter())
 	}

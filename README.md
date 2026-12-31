@@ -36,7 +36,7 @@ export ENCLAVE_KEYS_FILE=enclave-public-keys.json
 go run ./cmd/operator
 ```
 
-The service creates its tables on first start.
+The service creates its tables on first start. A later version upgrades them when it starts and keeps the stored records. After that, do not run an earlier version on the same database.
 
 To run it in a container instead, put the same variables in a file, with addresses that are reachable from the container:
 
