@@ -3,7 +3,7 @@ module github.com/hylswind/tender-operator
 go 1.27.0
 
 require (
-	github.com/hylswind/tender-enclave v0.0.0-20261230074631-7f34e0d1a786
+	github.com/hylswind/tender-enclave v0.0.0-20261231064449-826ec384cf3c
 	github.com/jackc/pgx/v5 v5.14.1
 )
 

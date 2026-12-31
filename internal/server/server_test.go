@@ -220,7 +220,8 @@ func (e *env) register(role protocol.Role, email string) *user {
 	u := &user{e: e, email: email, kem: kem, sign: newSigningKey(e.t)}
 	var out protocol.RegisterResult
 	u.call("register", nil, protocol.RegisterParams{
-		Role: &role, IDToken: email, KEMPublicKey: kem.PublicKey().Bytes(), SigningPublicKey: u.sign.PublicKey().Bytes(),
+		Role: &role, Code: email, CodeVerifier: strings.Repeat("v", 43), RedirectURI: "http://127.0.0.1:50000",
+		KEMPublicKey: kem.PublicKey().Bytes(), SigningPublicKey: u.sign.PublicKey().Bytes(),
 	}, "", &out)
 	u.cert = out.Certificate
 	return u
@@ -544,8 +545,10 @@ func TestSameEmailWithNewKeys(t *testing.T) {
 	role := protocol.RoleSeller
 	thief := &user{e: e, email: "thief@example.com", kem: before.kem, sign: newSigningKey(t)}
 	var res protocol.RegisterResult
-	thief.call("register", nil, protocol.RegisterParams{Role: &role, IDToken: thief.email,
-		KEMPublicKey: thief.kem.PublicKey().Bytes(), SigningPublicKey: thief.sign.PublicKey().Bytes()}, "", &res)
+	thief.call("register", nil, protocol.RegisterParams{
+		Role: &role, Code: thief.email, CodeVerifier: strings.Repeat("v", 43), RedirectURI: "http://127.0.0.1:50000",
+		KEMPublicKey: thief.kem.PublicKey().Bytes(), SigningPublicKey: thief.sign.PublicKey().Bytes(),
+	}, "", &res)
 	thief.cert = res.Certificate
 	equal(t, thief.myTenders(), []string{})
 
